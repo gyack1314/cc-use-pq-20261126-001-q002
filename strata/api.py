@@ -11,7 +11,6 @@ from strata.httpio import JsonLimit, download, error_response, uploaded
 from strata.runtime.errors import VaultError
 from strata.runtime.vault import Vault
 
-
 class CollectionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: StrictStr
@@ -98,14 +97,48 @@ def create_app(root: Path, *, clock=None) -> FastAPI:
         row = vault.custody.retire(collection, number)
         return {"collection": collection, "revision": number, "retired_at": row["retired_at"]}
 
+    def _presented_credential(request: Request) -> str | None:
+        """仅在显式呈现借阅凭据时，把既有版本接口切换到借阅范围视图。"""
+        for name in ("credential", "token", "access_token", "loan_token"):
+            value = request.query_params.get(name)
+            if value:
+                return value
+        auth = request.headers.get("authorization", "")
+        if auth[:7].lower() == "bearer " and auth[7:].strip():
+            return auth[7:].strip()
+        for header in ("x-loan-token", "x-credential", "x-access-token"):
+            value = request.headers.get(header)
+            if value:
+                return value
+        return None
+
+    def _loan_for_request(request: Request, collection: str, number: int) -> str | None:
+        token = _presented_credential(request)
+        if token is None:
+            return None
+        grant = vault.loans.authenticate(token)
+        if grant["collection"] != collection or grant["revision"] != number:
+            from strata.runtime.errors import missing
+            raise missing("authorized loan content", f"{collection}/{number}")
+        return token
+
     @app.get("/collections/{collection}/revisions/{number}/file")
     def checkout_file(collection: str, number: int, request: Request, path: Annotated[str, Query()]):
-        revision = vault.delivery.file(collection, number, path, request.headers.get("range"))
+        token = _loan_for_request(request, collection, number)
+        if token is not None:
+            revision = vault.loans.file(token, path, request.headers.get("range"))
+        else:
+            revision = vault.delivery.file(collection, number, path, request.headers.get("range"))
         return download(revision, media_type="application/octet-stream")
 
     @app.get("/collections/{collection}/revisions/{number}/package")
-    def checkout_package(collection: str, number: int):
-        return download(vault.delivery.package(collection, number), media_type="application/zip")
+    def checkout_package(collection: str, number: int, request: Request):
+        token = _loan_for_request(request, collection, number)
+        if token is not None:
+            checkout = vault.loans.package(token)
+        else:
+            checkout = vault.delivery.package(collection, number)
+        return download(checkout, media_type="application/zip")
 
     @app.get("/operations/forecast")
     def capacity(limit: int = 50):
@@ -169,5 +202,8 @@ def create_app(root: Path, *, clock=None) -> FastAPI:
     @app.get("/collections/{collection}/footprint")
     def footprint(collection: str):
         return vault.footprint.collection(collection)
+
+    from strata.delivery.http_routes import register_loan_routes
+    register_loan_routes(app, vault)
 
     return app

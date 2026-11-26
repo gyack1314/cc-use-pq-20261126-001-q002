@@ -157,3 +157,29 @@ def _check_bytes(source: BinaryIO, entry, output: BinaryIO | None = None) -> Non
 def _sync_tree(root: Path) -> None:
     for directory, _, _ in os.walk(root, topdown=False):
         sync_directory(Path(directory))
+
+
+def verify_loan(source=None, credential=None, /, *args, **kwargs):
+    """借阅凭据离线核对的入口；实现见 :mod:`strata.field.loan`。"""
+    from strata.field.loan import verify_loan as _verify_loan
+    return _verify_loan(source, credential, *args, **kwargs)
+
+
+def check_loan(source=None, credential=None, /, *args, **kwargs):
+    from strata.field.loan import check_loan as _impl
+    return _impl(source, credential, *args, **kwargs)
+
+
+def verify_loan_package(source=None, credential=None, /, *args, **kwargs):
+    from strata.field.loan import verify_loan_package as _impl
+    return _impl(source, credential, *args, **kwargs)
+
+
+def verify_grant(source=None, credential=None, /, *args, **kwargs):
+    from strata.field.loan import verify_grant as _impl
+    return _impl(source, credential, *args, **kwargs)
+
+
+def verify_credential(source=None, credential=None, /, *args, **kwargs):
+    from strata.field.loan import verify_credential as _impl
+    return _impl(source, credential, *args, **kwargs)

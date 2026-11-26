@@ -19,6 +19,11 @@ UNREFERENCED = """
         WHERE p.digest=o.digest AND r.retired_at IS NULL
     )
     AND NOT EXISTS (SELECT 1 FROM received_parts p WHERE p.digest=o.digest)
+    AND NOT EXISTS (
+        SELECT 1 FROM loan_parts lp JOIN loans l ON l.id=lp.loan_id
+        WHERE lp.digest=o.digest AND l.revoked_at IS NULL
+          AND (l.expires_at IS NULL OR l.expires_at > ?)
+    )
 """
 
 
@@ -94,6 +99,7 @@ class Custody:
     def forecast(self, limit: int) -> dict:
         integer(limit, 1, 200, "forecast limit")
         with self.db.transaction(write=False) as connection:
+            now = self.db.now()
             totals = connection.execute(
                 """SELECT COUNT(*) AS object_count,COALESCE(SUM(size),0) AS object_bytes,
                    COALESCE(SUM(sweep_state='marked'),0) AS marked_count FROM objects"""
@@ -101,8 +107,11 @@ class Custody:
             query = "SELECT * FROM objects o WHERE " + UNREFERENCED
             reclaimable = connection.execute(
                 "SELECT COUNT(*) AS count, COALESCE(SUM(size),0) AS bytes FROM (" + query + ")",
+                (now,),
             ).fetchone()
-            items = connection.execute(query + " ORDER BY added_at,digest LIMIT ?", (limit,)).fetchall()
+            items = connection.execute(
+                query + " ORDER BY added_at,digest LIMIT ?", (now, limit),
+            ).fetchall()
             return {**dict(totals), "unreferenced": dict(reclaimable), "examples": [dict(row) for row in items]}
 
     def mark(self, limit: int) -> list[str]:
@@ -111,7 +120,7 @@ class Custody:
             now = self.db.now()
             rows = connection.execute(
                 "SELECT o.digest FROM objects o WHERE sweep_state='live' AND " +
-                UNREFERENCED + " ORDER BY added_at,digest LIMIT ?", (limit,),
+                UNREFERENCED + " ORDER BY added_at,digest LIMIT ?", (now, limit),
             ).fetchall()
             for row in rows:
                 digest = row["digest"]
@@ -130,9 +139,10 @@ class Custody:
         for candidate in candidates:
             digest = candidate["digest"]
             with self.db.transaction() as connection:
+                now = self.db.now()
                 row = connection.execute(
                     "SELECT size FROM objects o WHERE digest=? AND sweep_state='marked' AND " + UNREFERENCED,
-                    (digest,),
+                    (digest, now),
                 ).fetchone()
                 if row is None:
                     continue

@@ -16,13 +16,34 @@ class Footprint:
             editions = self._editions(connection, name)
             claimed = self._claimed(connection, name)
             local = self._objects(connection, name)
+            loans = self._loans(connection, name, self.db.now())
             return {
                 "collection": name,
                 "head": collection["head"],
                 "editions": editions,
                 "deposits": claimed,
                 "objects": local,
+                "loans": loans,
             }
+
+    @staticmethod
+    def _loans(connection: Connection, name: str, now: int) -> dict:
+        row = connection.execute(
+            """SELECT COUNT(*) AS total,
+                      COALESCE(SUM(revoked_at IS NULL
+                        AND (expires_at IS NULL OR expires_at > ?)),0) AS active,
+                      COALESCE(SUM(revoked_at IS NOT NULL),0) AS revoked
+               FROM loans WHERE collection=?""", (now, name),
+        ).fetchone()
+        protected = connection.execute(
+            """SELECT COUNT(DISTINCT lp.digest) AS count, COALESCE(SUM(o.size),0) AS bytes
+               FROM loan_parts lp JOIN loans l ON l.id=lp.loan_id
+               LEFT JOIN objects o ON o.digest=lp.digest
+               WHERE l.collection=? AND l.revoked_at IS NULL
+                 AND (l.expires_at IS NULL OR l.expires_at > ?)""",
+            (name, now),
+        ).fetchone()
+        return {**dict(row), "protected_objects": dict(protected)}
 
     @staticmethod
     def _editions(connection: Connection, collection: str) -> dict:

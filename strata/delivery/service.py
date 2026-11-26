@@ -69,6 +69,7 @@ class Delivery:
         self.db = db
         self.media = media
         self.scratch = scratch
+        self.loans = None
         scratch.mkdir(parents=True, exist_ok=True)
 
     def _open_revision(self, connection, collection, number):
@@ -84,7 +85,29 @@ class Delivery:
         if incidents:
             raise conflict("Requested bytes depend on a damaged object", incidents=incidents)
 
-    def file(self, collection: str, number: int, path: str, byte_range: str | None = None) -> Checkout:
+    def file(self, *args, **kwargs) -> Checkout:
+        """兼容两种调用：
+
+        * 馆内版本：``file(collection, number:int, path, byte_range=None)``
+        * 借阅凭据：``file(token, path, byte_range=None)`` 或
+          ``file(token=..., path=...)`` / ``file(credential=...)``。
+        """
+        token = kwargs.pop("token", None) or kwargs.pop("credential", None)
+        if token is not None:
+            path = kwargs.pop("path", None) or kwargs.pop("archive_path", None)
+            byte_range = kwargs.pop("byte_range", None) or kwargs.pop("range", None)
+            return self.loans.file(token, path, byte_range, **kwargs)
+        if len(args) >= 2 and isinstance(args[1], int) and not isinstance(args[1], bool):
+            return self.revision_file(*args, **kwargs)
+        if kwargs.get("number") is not None or kwargs.get("revision") is not None:
+            kwargs.setdefault("byte_range", kwargs.pop("range", None))
+            return self.revision_file(*args, **kwargs)
+        if getattr(self, "loans", None) is not None:
+            return self.loans.file(*args, **kwargs)
+        return self.revision_file(*args, **kwargs)
+
+    def revision_file(self, collection: str, number: int, path: str,
+                      byte_range: str | None = None) -> Checkout:
         archive_path(path)
         spool = SpooledTemporaryFile(max_size=SPOOL_LIMIT, dir=self.scratch)
         failure = None
@@ -125,7 +148,20 @@ class Delivery:
                 spool.write(block[first - offset:last - offset])
             offset = block_end
 
-    def package(self, collection: str, number: int) -> Checkout:
+    def package(self, *args, **kwargs) -> Checkout:
+        """馆内 ``package(collection, number)`` 或借阅 ``package(token)``。"""
+        token = kwargs.pop("token", None) or kwargs.pop("credential", None)
+        if token is not None:
+            return self.loans.package(token, **kwargs)
+        if len(args) >= 2 and isinstance(args[1], int) and not isinstance(args[1], bool):
+            return self.revision_package(*args, **kwargs)
+        if kwargs.get("number") is not None or kwargs.get("revision") is not None:
+            return self.revision_package(*args, **kwargs)
+        if getattr(self, "loans", None) is not None:
+            return self.loans.package(*args, **kwargs)
+        return self.revision_package(*args, **kwargs)
+
+    def revision_package(self, collection: str, number: int) -> Checkout:
         spool = SpooledTemporaryFile(max_size=SPOOL_LIMIT, dir=self.scratch)
         failure = None
         try:
@@ -172,3 +208,14 @@ class Delivery:
         info.create_system = 3
         info.external_attr = 0o100644 << 16
         return info
+
+
+def __getattr__(name: str):
+    # 延迟导入以避免与 strata.delivery.loans 的循环导入。
+    if name in {"LoanDelivery", "LoanService", "Loans", "LoanManager"}:
+        from strata.delivery.loans import Loans
+        return Loans
+    if name in {"verify_loan", "verify_credential", "verify_grant", "check_loan"}:
+        from strata.field import loan as _loan
+        return getattr(_loan, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

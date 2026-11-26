@@ -43,6 +43,16 @@ def parser() -> argparse.ArgumentParser:
     receive.add_argument("--revision", required=True, type=int)
     receive.add_argument("--manifest-sha256", required=True)
     receive.add_argument("--extract", type=Path)
+
+    verify_loan = commands.add_parser(
+        "verify-loan", help="Check a loan package offline using its issued credential")
+    verify_loan.add_argument("package", type=Path)
+    verify_loan.add_argument("--credential", type=Path,
+                             help="Credential JSON document issued with the loan")
+    verify_loan.add_argument("--manifest-sha256", help="Scope manifest SHA-256 if no credential file")
+    verify_loan.add_argument("--collection")
+    verify_loan.add_argument("--revision", type=int)
+    verify_loan.add_argument("--extract", type=Path)
     return cli
 
 
@@ -62,6 +72,20 @@ def execute(options) -> dict:
         with Client(options.vault_url) as endpoint:
             return Uplink(endpoint).send(parcel, publish=not options.keep_open,
                                          maximum_parts=options.maximum_parts).as_dict()
+    if options.command == "verify-loan":
+        from strata.field.loan import verify_loan
+        if options.credential is not None:
+            result = verify_loan(options.package, options.credential,
+                                 destination=options.extract)
+        else:
+            result = verify_loan(
+                options.package,
+                expected_manifest=options.manifest_sha256,
+                expected_collection=options.collection,
+                expected_revision=options.revision,
+                destination=options.extract,
+            )
+        return result.as_dict()
     return verify_package(
         options.package, expected_manifest=options.manifest_sha256,
         expected_collection=options.collection, expected_revision=options.revision,

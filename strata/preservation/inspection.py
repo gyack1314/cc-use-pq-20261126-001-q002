@@ -47,12 +47,29 @@ class Inspection:
             item = connection.execute("SELECT * FROM objects WHERE digest=?", (digest,)).fetchone()
             editions = self._edition_references(connection, digest, limit)
             deposits = self._deposit_references(connection, digest, limit)
-            if item is None and not editions["count"] and not deposits["count"]:
+            loans = self._loan_references(connection, digest, limit, self.db.now())
+            if item is None and not editions["count"] and not deposits["count"] and not loans["count"]:
                 raise missing("archive object", digest)
             return {
                 "digest": digest, "physical": dict(item) if item is not None else None,
-                "editions": editions, "deposits": deposits,
+                "editions": editions, "deposits": deposits, "loans": loans,
             }
+
+    @staticmethod
+    def _loan_references(connection: Connection, digest: str, limit: int, now: int) -> dict:
+        source = " FROM loan_parts lp JOIN loans l ON l.id=lp.loan_id WHERE lp.digest=?"
+        totals = connection.execute(
+            "SELECT COUNT(*) AS count,"
+            "COALESCE(SUM(l.revoked_at IS NULL"
+            " AND (l.expires_at IS NULL OR l.expires_at > ?)),0) AS protecting"
+            + source, (now, digest),
+        ).fetchone()
+        examples = connection.execute(
+            """SELECT l.collection,l.number AS revision,l.reference,l.revoked_at,l.expires_at,
+                      l.created_at""" + source +
+            " ORDER BY (l.revoked_at IS NULL) DESC,l.created_at LIMIT ?", (digest, limit),
+        ).fetchall()
+        return {**dict(totals), "items": [dict(row) for row in examples]}
 
     @staticmethod
     def _edition_references(connection: Connection, digest: str, limit: int) -> dict:

@@ -125,6 +125,51 @@ SCHEMA = (
     "CREATE INDEX IF NOT EXISTS events_by_collection ON events(collection,id)",
 )
 
+# 借阅交付是在既有库版本上追加的能力。这些语句始终以 IF NOT EXISTS 执行，
+# 以便已经处于 user_version=1 的库（包括重启后的同一目录）也能补齐表结构。
+LOAN_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS loans(
+        id TEXT PRIMARY KEY,
+        reference TEXT NOT NULL,
+        collection TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        token TEXT NOT NULL UNIQUE,
+        label TEXT,
+        recipient TEXT,
+        scope_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER,
+        revoked_at INTEGER,
+        revoke_reason TEXT,
+        supersedes TEXT,
+        UNIQUE(collection,number,reference),
+        FOREIGN KEY(collection,number) REFERENCES revisions(collection,number)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS loan_files(
+        loan_id TEXT NOT NULL REFERENCES loans(id),
+        position INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        file_digest TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        PRIMARY KEY(loan_id,path)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS loan_parts(
+        loan_id TEXT NOT NULL REFERENCES loans(id),
+        digest TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        PRIMARY KEY(loan_id,digest)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS loan_parts_by_digest ON loan_parts(digest,loan_id)",
+    "CREATE INDEX IF NOT EXISTS loans_by_revision ON loans(collection,number,created_at)",
+    "CREATE INDEX IF NOT EXISTS loans_by_token ON loans(token)",
+)
+
 
 class Database:
     def __init__(self, path: Path, clock: Callable[[], int] | None = None):
@@ -139,6 +184,8 @@ class Database:
                 for statement in SCHEMA:
                     connection.execute(statement)
                 connection.execute("PRAGMA user_version=1")
+            for statement in LOAN_SCHEMA:
+                connection.execute(statement)
 
     def now(self) -> int:
         return self.clock()

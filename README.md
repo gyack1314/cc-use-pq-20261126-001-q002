@@ -35,3 +35,12 @@ python -m compileall -q strata
 - `/operations/audit` 检查目录中的版本链、保留、清单和收据关系。介质字节另由扫描验证。`/events` 可查库级事件或按馆藏过滤。
 
 大文件取回时，服务在同一次目录事务中核验并准备响应，完成后释放写锁并送出数据。准备过程会占用本机暂存空间。业务繁忙时客户端可在收到临时繁忙响应后按原令牌重试。
+
+## 联合借阅交付
+
+外馆借阅以不可变版本上的**显式路径范围**签发：`POST /collections/{collection}/revisions/{number}/loans`，请求体给出 `paths` 与可选的固定 `reference`（也可用 `PUT .../loans/{reference}` 幂等签发）。返回中包含一次性 bearer `token`、仅含获准路径的范围清单 `manifest`/`files` 与离线核验凭据 `credential`。同一字节在库内挂了多个路径时，未列入范围的别名路径、未公开路径及其摘要都不会进入清单、查询结果或借阅 ZIP；同一字节的多个路径分别授权后均可正常取回。再次签发更大的范围会得到不同的 `reference`/`token`，两次范围互不影响。
+
+外馆凭凭据访问 `GET /loans/{token}`（查询范围）、`GET /loans/{token}/file?path=…`（支持字节范围）与 `GET /loans/{token}/package`（仅含获准文件的 ZIP）。凭据也可放在 `Authorization: Bearer …`、`X-Loan-Token` 或 `?credential=`。撤回用 `DELETE /collections/{c}/revisions/{n}/loans/{reference}`（或 `POST .../revoke`、`DELETE /loans/{token}`），立即拒绝该凭据的一切新查询与下载，包括此前发出的包地址。已经下载的 ZIP 仍可用签发时的范围摘要离线核对：借阅包内 `_vault/manifest.json` 是范围清单、`_vault/receipt.json` 的 `manifest_sha256` 是范围摘要，因此可直接用 `verify_package(..., expected_manifest=<scope_sha256>, ...)`，或用 `strata.field.loan.verify_loan(package, credential, destination=...)`（支持凭据 dict/JSON 文件、参数互换与还原目录核对）。资料负责人继续使用不带凭据的原版本 `file`/`package` 接口，可见全部路径。
+
+保留回收只把**尚有效（未撤回、未过期）的借阅签发范围**视为引用：版本退役后，获准文件的组成对象仍被 `loan_parts` 保护，`mark`/`sweep` 与 `forecast` 不会回收它们；只被同版未公开路径使用的对象仍按原规则回收。签发时若所需对象已处于 `marked` 状态或已不存在，会以 409 拒绝，避免生效签发引用已开始回收的字节；撤回后对应对象立即不再受旧签发保护。`/operations/objects/{digest}/references` 与馆藏 `footprint` 会附带借阅引用情况。
+
